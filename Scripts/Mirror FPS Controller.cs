@@ -1,9 +1,11 @@
 ﻿//#define DEBUG_MOVEMENT
 
 using Mirror;
+using NUnit.Framework;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Events;
 
 
 namespace Mirror_Server_Authoritative_FPS_Controller
@@ -54,7 +56,7 @@ namespace Mirror_Server_Authoritative_FPS_Controller
         [SerializeField, SyncVar] public bool noclip = false;
         [SerializeField, SyncVar] public float jumpForce = 7f;
         //[SerializeField] public float delayInterpolation = 3f;
-        [SerializeField] private float maximumPermissibleDifference = 45;
+        [SerializeField] protected float maximumPermissibleDifference = 15;
 
         [Space, Header("Settings")]
         [SerializeField] private float inputSmoothing = 9;
@@ -64,7 +66,7 @@ namespace Mirror_Server_Authoritative_FPS_Controller
         [SerializeField] protected KeyCode jumpingKey = KeyCode.Space;
         [SerializeField] protected KeyCode forwardKey = KeyCode.W;
         [SerializeField] protected KeyCode leftKey = KeyCode.A;
-        [SerializeField] protected KeyCode beackKey = KeyCode.S;
+        [SerializeField] protected KeyCode backKey = KeyCode.S;
         [SerializeField] protected KeyCode rightKey = KeyCode.D;
 
         [Space, Header("Physics")]
@@ -92,6 +94,8 @@ namespace Mirror_Server_Authoritative_FPS_Controller
         public bool isGrounded { get; private set; } = false;
 
         public float gravity { get; private set; } = -1;
+
+        public UnityAction onTickHasEnded;
 
         #region Server
 
@@ -126,7 +130,7 @@ namespace Mirror_Server_Authoritative_FPS_Controller
         protected float rotX;
         protected float rotY;
 
-        private bool jump = false;
+        protected bool jump { private set; get; } = false;
 
 
         protected Vector3 lastPos;
@@ -193,13 +197,13 @@ namespace Mirror_Server_Authoritative_FPS_Controller
                 return;
             }
 
-            if (Input.GetKeyDown(jumpingKey))
-                jump = true;
+            if (Input.GetKeyDown((FPSControllerInputManager.instance == null) ? jumpingKey : FPSControllerInputManager.instance.jumpingKey))
+                TryJump();
 
             Rotate();
         }
 
-        private uint currentTick = 0;
+        protected uint currentTick { get; private set; } = 0;
 
         /// <summary>
         /// One game tick
@@ -216,21 +220,7 @@ namespace Mirror_Server_Authoritative_FPS_Controller
 
             if (isLocalPlayer)
             {
-                packet = new NetPlayerPacket
-                {
-                    tick = currentTick,
-
-                    w = Input.GetKey(forwardKey),
-                    a = Input.GetKey(leftKey),
-                    s = Input.GetKey(beackKey),
-                    d = Input.GetKey(rightKey),
-
-                    jumping = jump,
-
-                    rotX = this.rotX,
-                    rotY = this.rotY,
-                };
-
+                packet = MakePlayerPacket();
             }
             else
             {
@@ -256,6 +246,8 @@ namespace Mirror_Server_Authoritative_FPS_Controller
             Move(packet);
 
             jump = false;
+
+            onTickHasEnded?.Invoke();
         }
 
         #endregion
@@ -266,11 +258,15 @@ namespace Mirror_Server_Authoritative_FPS_Controller
         {
             if (!CanMove(!isLocalPlayer)) return;
 
-            Vector2 targetSmoothing = new Vector2(Convert.ToInt32(packet.w) - Convert.ToInt32(packet.s), Convert.ToInt32(packet.a) - Convert.ToInt32(packet.d));
+            Vector2 targetSmoothing = new Vector2(packet.vertical, packet.horizontal);
 
             smoothing = Vector2.MoveTowards(smoothing, targetSmoothing, Time.fixedDeltaTime * inputSmoothing);
 
-            if (CanRotate(!isLocalPlayer))
+            bool canRotate = !isLocalPlayer && CanRotate(!isLocalPlayer);
+
+            Vector2 currentRotServer = rotServer;
+
+            if (canRotate)
             {
                 rotServer = new Vector2(packet.rotX, packet.rotY);
 
@@ -282,7 +278,14 @@ namespace Mirror_Server_Authoritative_FPS_Controller
             Vector3 lastPos = transform.position;
 
             if (characterController != null && characterController.enabled)
-                characterController.Move(((transform.forward * smoothing.x - transform.right * smoothing.y).normalized + Vector3.up * y) * speedMovement * Time.fixedDeltaTime);
+            {
+                Vector3 vector = (transform.forward * smoothing.x - transform.right * smoothing.y);
+
+                if (Vector3.Distance(vector, Vector3.zero) > 1)
+                    vector.Normalize();
+
+                characterController.Move((vector + Vector3.up * y) * speedMovement * Time.fixedDeltaTime);
+            }
 
             isGrounded = characterController.isGrounded;
 
@@ -301,6 +304,13 @@ namespace Mirror_Server_Authoritative_FPS_Controller
 
                 if (lastClientInput.Count > 3)
                     lastClientInput.RemoveAt(0);
+            }
+
+            if (canRotate)
+            {
+                rotServer = currentRotServer;
+
+                transform.rotation = Quaternion.Euler(0, currentRotServer.x, 0);
             }
         }
 
@@ -372,6 +382,16 @@ namespace Mirror_Server_Authoritative_FPS_Controller
 
 #endif
 
+                if (character != null && character.debugMod)
+                {
+                    Vector3 vector3 = transform.forward * vector.x + transform.right * vector.y;
+
+                    vector = new Vector2(vector3.x, vector3.z);
+                    character.SetTarget(vector);
+
+                    character.SetBoolIsGrounded(snapshot.isGrounded);
+                }
+
                 if (currentTick - tick < 40)
                     if (Vector3.Distance(snapshot.position, transform.position) > maximumPermissibleDifference)
                     {
@@ -402,9 +422,37 @@ namespace Mirror_Server_Authoritative_FPS_Controller
             nowSnapshot = snapshot;
         }
 
+        protected virtual NetPlayerPacket MakePlayerPacket()
+        {
+            return new NetPlayerPacket
+            {
+                tick = currentTick,
+
+                vertical = Convert.ToInt32(Input.GetKey((FPSControllerInputManager.instance == null) ? forwardKey : FPSControllerInputManager.instance.forwardKey)) -
+                Convert.ToInt32(Input.GetKey((FPSControllerInputManager.instance == null) ? backKey : FPSControllerInputManager.instance.backKey)),
+
+                horizontal = Convert.ToInt32(Input.GetKey((FPSControllerInputManager.instance == null) ? leftKey : FPSControllerInputManager.instance.leftKey)) -
+                Convert.ToInt32(Input.GetKey((FPSControllerInputManager.instance == null) ? rightKey : FPSControllerInputManager.instance.rightKey)),
+
+                //w = Input.GetKey((FPSControllerInputManager.instance == null) ? forwardKey : FPSControllerInputManager.instance.forwardKey),
+                //a = Input.GetKey((FPSControllerInputManager.instance == null) ? leftKey : FPSControllerInputManager.instance.leftKey),
+                //s = Input.GetKey((FPSControllerInputManager.instance == null) ? backKey : FPSControllerInputManager.instance.backKey),
+                //d = Input.GetKey((FPSControllerInputManager.instance == null) ? rightKey : FPSControllerInputManager.instance.rightKey),
+
+                jumping = jump,
+
+                rotX = this.rotX,
+                rotY = this.rotY,
+            };
+        }
+
         #endregion
 
         #region Rotation
+
+#if UNITY_ANDROID || Unity_IOS
+        private int touchID = -1;
+#endif
 
         [Client]
         protected virtual void Rotate()
@@ -426,10 +474,22 @@ namespace Mirror_Server_Authoritative_FPS_Controller
                 return;
             }
 
+#if UNITY_ANDROID || Unity_IOS
+            Vector2 deltaTouch = GetTouchRot();
+#endif
+
             float realSensitivity = sensitivity * SensitivityFactor();
 
-            rotX += Input.GetAxis("Mouse X") * realSensitivity;
-            rotY -= Input.GetAxis("Mouse Y") * realSensitivity;
+            rotX += Input.GetAxis("Mouse X") * realSensitivity
+#if UNITY_ANDROID || Unity_IOS
+            + (deltaTouch.x * realSensitivity);
+#endif
+            ;
+            rotY -= Input.GetAxis("Mouse Y") * realSensitivity
+#if UNITY_ANDROID || Unity_IOS
+            + (deltaTouch.y * realSensitivity);
+#endif
+            ;
 
             rotY = Mathf.Clamp(rotY, -90, 90);
 
@@ -439,6 +499,51 @@ namespace Mirror_Server_Authoritative_FPS_Controller
 
             CmdSetRot(new Vector2(rotX, rotY));
         }
+
+#if UNITY_ANDROID || Unity_IOS
+
+        protected Vector2 GetTouchRot()
+        {
+            float screen = Screen.width / 2;
+
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                Touch touch = Input.GetTouch(i);
+
+
+                switch (touch.phase)
+                {
+                    case TouchPhase.Began:
+
+                        if (touchID < 0 && touch.position.x > screen)
+                            if (UnityEngine.EventSystems.EventSystem.current == null || !UnityEngine.EventSystems.EventSystem.current.IsPointerOverGameObject(touch.fingerId))
+                                touchID = touch.fingerId;
+
+                        break;
+
+                    case TouchPhase.Moved:
+
+                        if (touchID == touch.fingerId)
+                        {
+                            return touch.deltaPosition;
+                        }
+
+                        break;
+
+                    case TouchPhase.Ended:
+
+                        if (touchID == touch.fingerId)
+                        {
+                            touchID = -1;
+                        }
+                        break;
+                }
+            }
+
+            return Vector2.zero;
+        }
+
+#endif
 
         [Command]
         protected void CmdSetRot(Vector2 rot)
@@ -483,7 +588,7 @@ namespace Mirror_Server_Authoritative_FPS_Controller
 
         #region Physics
 
-        private float CalculateGravity(NetPlayerPacket packet)
+        protected virtual float CalculateGravity(NetPlayerPacket packet)
         {
             if (!GravityCanBeCalculated(!isLocalPlayer)) return 0;
 
@@ -502,7 +607,7 @@ namespace Mirror_Server_Authoritative_FPS_Controller
                     return y;
                 }
 
-            if (isGrounded)
+            if (isGrounded || characterController.isGrounded)
             {
                 gravity = initialFallRate;
 
@@ -513,6 +618,17 @@ namespace Mirror_Server_Authoritative_FPS_Controller
                     if (NetworkServer.active)
                         RpcPlayAnimJump();
                 }
+
+                y = gravity * Time.fixedDeltaTime;
+
+                return y;
+            }
+            if (packet.jumping && CanJumpInTheAir(!isLocalPlayer) && CanJump(!isLocalPlayer))
+            {
+                gravity = jumpForce;
+
+                if (NetworkServer.active)
+                    RpcPlayAnimJump();
 
                 y = gravity * Time.fixedDeltaTime;
 
@@ -571,6 +687,14 @@ namespace Mirror_Server_Authoritative_FPS_Controller
             return true;
         }
 
+        /// <summary>
+        /// Return true when an in-air jump should be possible.
+        /// </summary>
+        protected virtual bool CanJumpInTheAir(bool isServer = false)
+        {
+            return false;
+        }
+
         #endregion
 
         #region Methods
@@ -594,14 +718,19 @@ namespace Mirror_Server_Authoritative_FPS_Controller
                 RpcSetPos(new PlayerSnapshot(position, 0), Vector2.zero, lastTick, true);
         }
 
+        public void TryJump()
+        {
+            jump = true;
+        }
+
         #endregion
     }
 
-    internal struct NetPlayerPacket
+    public struct NetPlayerPacket
     {
         public uint tick;
 
-        public bool w, a, s, d;
+        public float vertical, horizontal;
         public bool jumping, sprinting, crouch;
 
         public float rotX;

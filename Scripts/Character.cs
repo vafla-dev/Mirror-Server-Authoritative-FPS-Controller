@@ -1,6 +1,5 @@
 using Mirror;
 using Unity.VisualScripting;
-using UnityEditor.Rendering;
 using UnityEngine;
 
 namespace Mirror_Server_Authoritative_FPS_Controller
@@ -74,8 +73,10 @@ namespace Mirror_Server_Authoritative_FPS_Controller
         {
             if (_animator == null) return;
 
-            _animator.Play("Jump", 0);
-            _animator.Play("Jump", 1);
+            //_animator.Play("Jump", 0);
+            //_animator.Play("Jump", 1);
+            _animator.Play("Jump", 0, 0.0f);
+            _animator.Play("Jump", 1, 0.0f);
         }
 
         public void SetBoolIsGrounded(bool b)
@@ -92,11 +93,15 @@ namespace Mirror_Server_Authoritative_FPS_Controller
             if (obj.TryGetComponent<SkinnedMeshRenderer>(out SkinnedMeshRenderer skinnedMeshRenderer))
             {
                 skinnedMeshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
+
+                //skinnedMeshRenderer.enabled = false;
             }
 
             if (obj.TryGetComponent<MeshRenderer>(out MeshRenderer meshRenderer))
             {
                 meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
+
+                //meshRenderer.enabled = false;
             }
 
             foreach (Transform child in obj.transform)
